@@ -97,6 +97,12 @@ def send_string(connection: socket, message: str):
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
+def receive_string(connection: socket) -> str:
+    return connection.recv(4096).decode()
+
+def receive_JSON(connection: socket) -> dict:
+    return json.loads(receive_string(connection))
+
 # ================================================================
 # This is the main entry point of the server's operations
 #
@@ -150,7 +156,7 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                # Await JSON
+                print(receive_JSON(connection))
             elif choice == "2":
                 transmission = {
                     "request": "stopservice"
@@ -158,7 +164,7 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                # Await string
+                print(receive_string(connection))
             elif choice == "3":
                 transmission = {
                     "request": "startservice"
@@ -166,7 +172,7 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                # Await String
+                print(receive_string(connection))
             elif choice == "4":
                 print("Exiting program.")
                 break
