@@ -98,7 +98,7 @@ def run_client():
 
         # Your Code is here
         # This is test code and should be removed/modified in the final product
-        recieve = client_socket.recv(200)
+        recieve = client_socket.recv(200) # 200 is fairly arbitrary and may need to be changed
         message = recieve.decode()
         if message: print(message)
 

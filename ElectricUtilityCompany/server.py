@@ -75,6 +75,28 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
     return derived_key
 
+# ============================================================================
+# This function transmits a string to the client. This function is NOT 
+# inherently secure.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     message: The string to be sent
+# ============================================================================
+def send_string(connection: socket, message: str):
+    connection.sendall(message.encode())
+
+# ============================================================================
+# This function transmits a JSON object as a string to the client. This 
+# function is NOT inherently secure.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     json: the Python dictionary to be converted and sent.
+# ============================================================================
+def send_JSON(connection: socket, dictionary: dict):
+    send_string(connection, json.dumps(dictionary))
+
 # ================================================================
 # This is the main entry point of the server's operations
 #
@@ -107,6 +129,9 @@ def run_server():
 
         # Your code is here
 
+        # Key Exchange
+        # Needs implementation
+
         while True:
             # Display the commands
             print("**** Main Menu ****")
@@ -119,26 +144,29 @@ def run_server():
             choice = input("Select an option (1-4): ").strip()
 
             if choice == "1":                
-                # Your code is here
-                
-                # This is test code and should be removed/modified in the final product
-                message = "hello world"
-                transmit = message.encode()
+                transmission = {
+                    "request": "report"
+                }
 
-                connection.sendall(transmit)
+                send_JSON(connection, transmission)
 
-                # I added the following line to avoid errors in this starter code. You can remove it.
-                continue
+                # Await JSON
             elif choice == "2":
-                # Your code is here
+                transmission = {
+                    "request": "stopservice"
+                }
 
-                # I added the following line to avoid errors in this starter code. You can remove it.
-                continue
+                send_JSON(connection, transmission)
+
+                # Await string
             elif choice == "3":
-                # Your code is here
+                transmission = {
+                    "request": "startservice"
+                }
 
-                # I added the following line to avoid errors in this starter code. You can remove it.
-                continue
+                send_JSON(connection, transmission)
+
+                # Await String
             elif choice == "4":
                 print("Exiting program.")
                 break
