@@ -16,6 +16,7 @@ import json
 import base64
 import time
 import os
+import random
 from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -74,6 +75,12 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
     return derived_key
 
+def send_string(connection: socket, message: str):
+    connection.sendall(message.encode())
+
+def send_JSON(connection: socket, dictionary: dict):
+    send_string(connection, json.dumps(dictionary))
+
 # =======================================================
 # This is the main entry point of the client's operations
 #
@@ -90,17 +97,27 @@ def run_client():
     client_socket.connect(('127.0.0.1', 8080))
     print("Connected to server.")
 
-    # Your Code is here
- 
-    while True:
-        # Client is waiting to receive next message
-        # print("Client is waiting...")
+    service_on = True
 
-        # Your Code is here
-        # This is test code and should be removed/modified in the final product
-        recieve = client_socket.recv(200) # 200 is fairly arbitrary and may need to be changed
-        message = recieve.decode()
-        if message: print(message)
+    while True:
+        data = client_socket.recv(4096)
+        if not data:
+            print("Server closed the connection.")
+            break
+
+        request = json.loads(data.decode()).get("request")
+        print(f"Received request: {request}")
+
+        if request == "report":
+            send_JSON(client_socket, {"reading": random.randint(0, 10000), "timestamp": int(time.time())})
+        elif request == "stopservice":
+            service_on = False
+            send_string(client_socket, "Service stopped")
+        elif request == "startservice":
+            service_on = True
+            send_string(client_socket, "Service started")
+        else:
+            send_string(client_socket, "Unknown request")
 
     client_socket.close()
 
