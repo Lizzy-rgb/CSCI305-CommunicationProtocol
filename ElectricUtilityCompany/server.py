@@ -87,19 +87,36 @@ def send_string(connection: socket, message: str):
     connection.sendall(message.encode())
 
 # ============================================================================
-# This function transmits a JSON object as a string to the client. This 
-# function is NOT inherently secure.
+# This function transmits a dictionary representing a JSON object as a string 
+# to the client. This function is NOT inherently secure.
 #
 # Inputs:
 #     connection: The object representing the connection to the client
-#     json: the Python dictionary to be converted and sent.
+#     dictionary: the Python dictionary to be converted and sent.
 # ============================================================================
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
+# ============================================================================
+# This function receives a string transmitted over a socket conection
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+# Returns:
+#     The transmision as a string
+# ============================================================================
 def receive_string(connection: socket) -> str:
     return connection.recv(4096).decode()
 
+# ============================================================================
+# This function receives a string representing a JSON Object transmitted over 
+# a socket conection
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+# Returns:
+#     The transmision as a dictionary
+# ============================================================================
 def receive_JSON(connection: socket) -> dict:
     return json.loads(receive_string(connection))
 
@@ -156,7 +173,9 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                print(receive_JSON(connection))
+                readings = receive_JSON(connection)
+                r_time = time.gmtime(readings["timestamp"])
+                print(f'{readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC')
             elif choice == "2":
                 transmission = {
                     "request": "stopservice"
