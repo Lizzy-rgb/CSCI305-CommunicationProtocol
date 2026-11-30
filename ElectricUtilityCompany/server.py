@@ -77,14 +77,35 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
 # ============================================================================
 # This function transmits a string to the client. This function is NOT 
-# inherently secure.
+# inherently secure. Message is length-prefixed (4-byte big-endian).
 #
 # Inputs:
 #     connection: The object representing the connection to the client
 #     message: The string to be sent
 # ============================================================================
 def send_string(connection: socket, message: str):
-    connection.sendall(message.encode())
+    data = message.encode('utf-8')
+    connection.sendall(struct.pack('!I', len(data)) + data)
+
+# ============================================================================
+# This function reads exactly n bytes from a socket.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     n: The number of bytes to read
+# Returns:
+#     The bytes read
+# Raises:
+#     ConnectionError if the peer closes the connection first
+# ============================================================================
+def receive_exact(connection: socket, n: int) -> bytes:
+    data = b''
+    while len(data) < n:
+        chunk = connection.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("Connection closed by peer")
+        data += chunk
+    return data
 
 # ============================================================================
 # This function transmits a dictionary representing a JSON object as a string 
@@ -98,7 +119,8 @@ def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
 # ============================================================================
-# This function receives a string transmitted over a socket conection
+# This function receives a length-prefixed string transmitted over a socket
+# conection
 #
 # Inputs:
 #     connection: The object representing the connection to the client
@@ -106,7 +128,8 @@ def send_JSON(connection: socket, dictionary: dict):
 #     The transmision as a string
 # ============================================================================
 def receive_string(connection: socket) -> str:
-    return connection.recv(4096).decode()
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    return receive_exact(connection, length).decode('utf-8')
 
 # ============================================================================
 # This function receives a string representing a JSON Object transmitted over 
@@ -133,6 +156,7 @@ def receive_JSON(connection: socket) -> dict:
 def run_server():
     # Setup network socket
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server_socket.bind(('127.0.0.1', 8080))
     server_socket.listen(1)
     print("Server is listening on port 8080 ... Press Ctrl+C to stop.")
@@ -155,16 +179,23 @@ def run_server():
         # Key Exchange
         # Needs implementation
 
+        # Each command and its result, oldest first
+        history = [f"Connection accepted from {addr}"]
+        latest = history[-1]
+
         while True:
-            # Display the commands
+            # Clear the terminal and scrollback, then display the commands and the latest result
+            print("\033[3J\033[2J\033[H", end="")
             print("**** Main Menu ****")
             print("1. GET READING")
             print("2. SHUTDOWN")
             print("3. START SERVICE")
-            print("4. Exit")
+            print("4. VIEW HISTORY")
+            print("5. Exit")
+            print(f"\nLatest: {latest}")
 
             # Get the controller's input
-            choice = input("Select an option (1-4): ").strip()
+            choice = input("Select an option (1-5): ").strip()
 
             if choice == "1":                
                 transmission = {
@@ -175,7 +206,8 @@ def run_server():
 
                 readings = receive_JSON(connection)
                 r_time = time.gmtime(readings["timestamp"])
-                print(f'{readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC')
+                latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
+                history.append(latest)
             elif choice == "2":
                 transmission = {
                     "request": "stopservice"
@@ -183,7 +215,8 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                print(receive_string(connection))
+                latest = f"SHUTDOWN: {receive_string(connection)}"
+                history.append(latest)
             elif choice == "3":
                 transmission = {
                     "request": "startservice"
@@ -191,12 +224,18 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                print(receive_string(connection))
+                latest = f"START SERVICE: {receive_string(connection)}"
+                history.append(latest)
             elif choice == "4":
+                print("\033[3J\033[2J\033[H", end="")
+                print("**** History ****")
+                print("\n".join(history))
+                input("\nPress Enter to return to the menu.")
+            elif choice == "5":
                 print("Exiting program.")
                 break
             else:
-                print("Invalid choice.")
+                latest = f"Invalid choice: {choice}"
 
     except KeyboardInterrupt:
         print("Server is shutting down")

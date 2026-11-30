@@ -75,11 +75,30 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
     return derived_key
 
+# Messages are length-prefixed (4-byte big-endian) UTF-8.
 def send_string(connection: socket, message: str):
-    connection.sendall(message.encode())
+    data = message.encode('utf-8')
+    connection.sendall(struct.pack('!I', len(data)) + data)
 
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
+
+# Raises ConnectionError if the peer closes before n bytes arrive.
+def receive_exact(connection: socket, n: int) -> bytes:
+    data = b''
+    while len(data) < n:
+        chunk = connection.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("Connection closed by peer")
+        data += chunk
+    return data
+
+def receive_string(connection: socket) -> str:
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    return receive_exact(connection, length).decode('utf-8')
+
+def receive_JSON(connection: socket) -> dict:
+    return json.loads(receive_string(connection))
 
 # =======================================================
 # This is the main entry point of the client's operations
@@ -100,12 +119,12 @@ def run_client():
     service_on = True
 
     while True:
-        data = client_socket.recv(4096)
-        if not data:
+        try:
+            request = receive_JSON(client_socket).get("request")
+        except ConnectionError:
             print("Server closed the connection.")
             break
 
-        request = json.loads(data.decode()).get("request")
         print(f"Received request: {request}")
 
         if request == "report":
