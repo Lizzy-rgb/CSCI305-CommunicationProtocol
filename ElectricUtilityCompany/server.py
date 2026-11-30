@@ -156,6 +156,7 @@ def receive_JSON(connection: socket) -> dict:
 def run_server():
     # Setup network socket
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server_socket.bind(('127.0.0.1', 8080))
     server_socket.listen(1)
     print("Server is listening on port 8080 ... Press Ctrl+C to stop.")
@@ -178,16 +179,23 @@ def run_server():
         # Key Exchange
         # Needs implementation
 
+        # Results of each command, most recent last
+        history = [f"Connection accepted from {addr}"]
+        last = history[-1]
+
         while True:
-            # Display the commands
+            # Clear the terminal, then display the commands and the last result
+            print("\033[2J\033[H", end="")
             print("**** Main Menu ****")
             print("1. GET READING")
             print("2. SHUTDOWN")
             print("3. START SERVICE")
-            print("4. Exit")
+            print("4. VIEW HISTORY")
+            print("5. Exit")
+            print(f"\nLast: {last}")
 
             # Get the controller's input
-            choice = input("Select an option (1-4): ").strip()
+            choice = input("Select an option (1-5): ").strip()
 
             if choice == "1":                
                 transmission = {
@@ -198,7 +206,8 @@ def run_server():
 
                 readings = receive_JSON(connection)
                 r_time = time.gmtime(readings["timestamp"])
-                print(f'{readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC')
+                last = f'{readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
+                history.append(last)
             elif choice == "2":
                 transmission = {
                     "request": "stopservice"
@@ -206,7 +215,8 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                print(receive_string(connection))
+                last = receive_string(connection)
+                history.append(last)
             elif choice == "3":
                 transmission = {
                     "request": "startservice"
@@ -214,12 +224,18 @@ def run_server():
 
                 send_JSON(connection, transmission)
 
-                print(receive_string(connection))
+                last = receive_string(connection)
+                history.append(last)
             elif choice == "4":
+                print("\033[2J\033[H", end="")
+                print("**** History ****")
+                print("\n".join(history))
+                input("\nPress Enter to return to the menu.")
+            elif choice == "5":
                 print("Exiting program.")
                 break
             else:
-                print("Invalid choice.")
+                last = f"Invalid choice: {choice}"
 
     except KeyboardInterrupt:
         print("Server is shutting down")
