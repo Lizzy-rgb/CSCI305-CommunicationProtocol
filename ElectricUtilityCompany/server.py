@@ -179,6 +179,10 @@ def run_server():
         # Key Exchange
         # Needs implementation
 
+        # Server's RSA identity keypair, regenerated each run
+        rsa_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rsa_public_key = rsa_private_key.public_key()
+
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
         latest = history[-1]

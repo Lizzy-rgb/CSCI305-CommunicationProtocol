@@ -116,6 +116,10 @@ def run_client():
     client_socket.connect(('127.0.0.1', 8080))
     print("Connected to server.")
 
+    # Meter's RSA identity keypair, regenerated each run
+    rsa_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_public_key = rsa_private_key.public_key()
+
     service_on = True
 
     while True:
