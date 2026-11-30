@@ -77,14 +77,35 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
 # ============================================================================
 # This function transmits a string to the client. This function is NOT 
-# inherently secure.
+# inherently secure. Message is length-prefixed (4-byte big-endian).
 #
 # Inputs:
 #     connection: The object representing the connection to the client
 #     message: The string to be sent
 # ============================================================================
 def send_string(connection: socket, message: str):
-    connection.sendall(message.encode())
+    data = message.encode('utf-8')
+    connection.sendall(struct.pack('!I', len(data)) + data)
+
+# ============================================================================
+# This function reads exactly n bytes from a socket.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     n: The number of bytes to read
+# Returns:
+#     The bytes read
+# Raises:
+#     ConnectionError if the peer closes the connection first
+# ============================================================================
+def receive_exact(connection: socket, n: int) -> bytes:
+    data = b''
+    while len(data) < n:
+        chunk = connection.recv(n - len(data))
+        if not chunk:
+            raise ConnectionError("Connection closed by peer")
+        data += chunk
+    return data
 
 # ============================================================================
 # This function transmits a dictionary representing a JSON object as a string 
@@ -98,7 +119,8 @@ def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
 # ============================================================================
-# This function receives a string transmitted over a socket conection
+# This function receives a length-prefixed string transmitted over a socket
+# conection
 #
 # Inputs:
 #     connection: The object representing the connection to the client
@@ -106,7 +128,8 @@ def send_JSON(connection: socket, dictionary: dict):
 #     The transmision as a string
 # ============================================================================
 def receive_string(connection: socket) -> str:
-    return connection.recv(4096).decode()
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    return receive_exact(connection, length).decode('utf-8')
 
 # ============================================================================
 # This function receives a string representing a JSON Object transmitted over 
