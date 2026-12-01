@@ -75,6 +75,26 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
 
     return derived_key
 
+# RSA-PSS with SHA-256, MGF1-SHA-256, max salt length.
+def rsa_sign(private_key, data: bytes) -> bytes:
+    return private_key.sign(
+        data,
+        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+        hashes.SHA256()
+    )
+
+def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
+    try:
+        public_key.verify(
+            signature,
+            data,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256()
+        )
+        return True
+    except InvalidSignature:
+        return False
+
 # Messages are length-prefixed (4-byte big-endian) UTF-8.
 def send_string(connection: socket, message: str):
     data = message.encode('utf-8')
@@ -116,14 +136,31 @@ def run_client():
     client_socket.connect(('127.0.0.1', 8080))
     print("Connected to server.")
 
+    # Meter's RSA identity keypair, regenerated each run
+    rsa_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rsa_public_key = rsa_private_key.public_key()
+
+    # Swap RSA public keys (DER, base64): receive the server's first, then send ours
+    server_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(client_socket)["key"]))
+    der = rsa_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    send_JSON(client_socket, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
+
     service_on = True
 
     while True:
         try:
-            request = receive_JSON(client_socket).get("request")
+            message = receive_JSON(client_socket)
         except ConnectionError:
             print("Server closed the connection.")
             break
+
+        # Drop any command whose signature doesn't verify against the server's key
+        payload = message["payload"].encode('utf-8')
+        if not rsa_verify(server_rsa_public_key, payload, base64.b64decode(message["sig"])):
+            print("Rejected command: invalid signature")
+            continue
+
+        request = json.loads(payload)["request"]
 
         print(f"Received request: {request}")
 

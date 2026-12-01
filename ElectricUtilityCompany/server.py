@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -76,6 +77,44 @@ def generate_diffie_hellman_secret_key(private_key, peer_raw_dh_public_key):
     return derived_key
 
 # ============================================================================
+# This function signs data with RSA-PSS (SHA-256, MGF1-SHA-256, max salt).
+#
+# Inputs:
+#     private_key: The RSA private key to sign with
+#     data: The bytes to be signed
+# Returns:
+#     The signature
+# ============================================================================
+def rsa_sign(private_key, data: bytes) -> bytes:
+    return private_key.sign(
+        data,
+        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+        hashes.SHA256()
+    )
+
+# ============================================================================
+# This function verifies an RSA-PSS signature produced by rsa_sign.
+#
+# Inputs:
+#     public_key: The signer's RSA public key
+#     data: The bytes that were signed
+#     signature: The signature to check
+# Returns:
+#     True if the signature is valid, False otherwise
+# ============================================================================
+def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
+    try:
+        public_key.verify(
+            signature,
+            data,
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
+            hashes.SHA256()
+        )
+        return True
+    except InvalidSignature:
+        return False
+
+# ============================================================================
 # This function transmits a string to the client. This function is NOT 
 # inherently secure. Message is length-prefixed (4-byte big-endian).
 #
@@ -117,6 +156,25 @@ def receive_exact(connection: socket, n: int) -> bytes:
 # ============================================================================
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
+
+# ============================================================================
+# This function sends a command signed with the server's RSA private key.
+# The signature covers the exact serialized payload string, so the receiver
+# verifies the same bytes that were signed.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     private_key: The server's RSA private key
+#     command: The command dictionary to be signed and sent
+# ============================================================================
+def send_command(connection: socket, private_key, command: dict):
+    payload = json.dumps(command)
+    signature = rsa_sign(private_key, payload.encode('utf-8'))
+    send_JSON(connection, {
+        "type": "command",
+        "payload": payload,
+        "sig": base64.b64encode(signature).decode('utf-8')
+    })
 
 # ============================================================================
 # This function receives a length-prefixed string transmitted over a socket
@@ -179,6 +237,15 @@ def run_server():
         # Key Exchange
         # Needs implementation
 
+        # Server's RSA identity keypair, regenerated each run
+        rsa_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        rsa_public_key = rsa_private_key.public_key()
+
+        # Swap RSA public keys (DER, base64): server sends first, then receives the meter's
+        der = rsa_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        send_JSON(connection, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
+        meter_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
+
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
         latest = history[-1]
@@ -202,7 +269,7 @@ def run_server():
                     "request": "report"
                 }
 
-                send_JSON(connection, transmission)
+                send_command(connection, rsa_private_key, transmission)
 
                 readings = receive_JSON(connection)
                 r_time = time.gmtime(readings["timestamp"])
@@ -213,7 +280,7 @@ def run_server():
                     "request": "stopservice"
                 }
 
-                send_JSON(connection, transmission)
+                send_command(connection, rsa_private_key, transmission)
 
                 latest = f"SHUTDOWN: {receive_string(connection)}"
                 history.append(latest)
@@ -222,7 +289,7 @@ def run_server():
                     "request": "startservice"
                 }
 
-                send_JSON(connection, transmission)
+                send_command(connection, rsa_private_key, transmission)
 
                 latest = f"START SERVICE: {receive_string(connection)}"
                 history.append(latest)
