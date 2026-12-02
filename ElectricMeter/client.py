@@ -20,7 +20,7 @@ import random
 from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key, load_der_parameters
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -117,8 +117,29 @@ def receive_string(connection: socket) -> str:
     length = struct.unpack('!I', receive_exact(connection, 4))[0]
     return receive_exact(connection, length).decode('utf-8')
 
+def recieve_encrypted_string(connection: socket, key: bytes) -> str:
+    nonce = connection.recv(12)
+    print('Recevied Nonce')
+    print(nonce) #debug
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    print('Recieved Message Length')
+    print(length)
+    encrypted_data = receive_exact(connection, length)
+    print('Recieved Data')
+    print(encrypted_data) #debug
+
+    print('Secret Key')
+    print(key)
+
+    cipher = AESGCM(key)
+    decrypted_data = cipher.decrypt(nonce, encrypted_data, None)
+    return decrypted_data.decode('utf-8')
+
 def receive_JSON(connection: socket) -> dict:
     return json.loads(receive_string(connection))
+
+def receive_encrypted_JSON(connection: socket, key: bytes) -> dict:
+    return json.loads(recieve_encrypted_string(connection, key))
 
 # =======================================================
 # This is the main entry point of the client's operations
@@ -145,11 +166,30 @@ def run_client():
     der = rsa_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     send_JSON(client_socket, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
 
+    # Recieve KeyGen
+    dh_key_gen = load_der_parameters(base64.b64decode(receive_JSON(client_socket)["param"]))
+
+    # Generate Diffie-Hellman Secret Key
+    dh_private_key = dh_key_gen.generate_private_key()
+    dh_public_key = dh_private_key.public_key()
+
+    # Swap DH public keys (DER, base64): server sends first, then receives the meter's
+    server_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(client_socket)["key"]))
+    der = dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    send_JSON(client_socket, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
+    print('Recived Meter Public Key')
+    print(server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+    print('sent meter public key')
+    print(dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+    
+    # Generate Diffie-Hellman Secret Key
+    secret_key = generate_diffie_hellman_secret_key(dh_private_key, server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+
     service_on = True
 
     while True:
         try:
-            message = receive_JSON(client_socket)
+            message = receive_encrypted_JSON(client_socket, secret_key)
         except ConnectionError:
             print("Server closed the connection.")
             break

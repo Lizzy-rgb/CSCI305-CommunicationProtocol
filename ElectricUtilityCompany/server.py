@@ -20,7 +20,7 @@ import select
 from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, ParameterFormat, load_der_public_key
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -126,6 +126,30 @@ def send_string(connection: socket, message: str):
     data = message.encode('utf-8')
     connection.sendall(struct.pack('!I', len(data)) + data)
 
+def send_encrypted_string(connection: socket, message: str, key: bytes):
+    data = message.encode('utf-8')
+    
+    nonce = os.urandom(12) 
+    print('Transmitted Nonce')
+    print(nonce) #debug
+    connection.sendall(nonce)
+    # nonce_transmission = str(nonce).encode('utf-8')
+    # connection.sendall(struct.pack('!I', len(nonce_transmission)) + nonce_transmission)
+
+    print('Secret Key')
+    print(key)
+
+    cipher = AESGCM(key)
+    encypted_data = cipher.encrypt(nonce, data, None)
+    print('Transmitted Data')
+    print(encypted_data) #debug
+
+    test = cipher.decrypt(nonce, encypted_data, None)
+    print('Test Decrypt')
+    print(test)
+
+    connection.sendall(struct.pack('!I', len(encypted_data)) + encypted_data)
+
 # ============================================================================
 # This function reads exactly n bytes from a socket.
 #
@@ -157,6 +181,9 @@ def receive_exact(connection: socket, n: int) -> bytes:
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
+def send_encrypted_JSON(connection: socket, dictionary: dict, key: bytes):
+    send_encrypted_string(connection, json.dumps(dictionary), key)
+
 # ============================================================================
 # This function sends a command signed with the server's RSA private key.
 # The signature covers the exact serialized payload string, so the receiver
@@ -167,14 +194,14 @@ def send_JSON(connection: socket, dictionary: dict):
 #     private_key: The server's RSA private key
 #     command: The command dictionary to be signed and sent
 # ============================================================================
-def send_command(connection: socket, private_key, command: dict):
+def send_command(connection: socket, private_key, command: dict, secret_key: bytes):
     payload = json.dumps(command)
     signature = rsa_sign(private_key, payload.encode('utf-8'))
-    send_JSON(connection, {
+    send_encrypted_JSON(connection, {
         "type": "command",
         "payload": payload,
         "sig": base64.b64encode(signature).decode('utf-8')
-    })
+    }, secret_key)
 
 # ============================================================================
 # This function receives a length-prefixed string transmitted over a socket
@@ -246,6 +273,26 @@ def run_server():
         send_JSON(connection, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
         meter_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
 
+        # Generate Diffie-Hellman Keypair
+        dh_key_gen = dh.generate_parameters(2, 512)
+        dh_private_key = dh_key_gen.generate_private_key()
+        dh_public_key = dh_private_key.public_key()
+
+        # Send KeyGen
+        der = dh_key_gen.parameter_bytes(Encoding.DER, ParameterFormat.PKCS3)
+        send_JSON(connection, {"type": "dh_keygen", "param": base64.b64encode(der).decode('utf-8')})
+
+        # Swap DH public keys (DER, base64): server sends first, then receives the meter's
+        der = dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
+        meter_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
+        print('sent server public key')
+        print(dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+        print('Recived Meter Public Key')
+        print(meter_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+        # Generate Diffie-Hellman Secret Key
+        secret_key = generate_diffie_hellman_secret_key(dh_private_key, meter_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
         latest = history[-1]
@@ -269,7 +316,7 @@ def run_server():
                     "request": "report"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, secret_key)
 
                 readings = receive_JSON(connection)
                 r_time = time.gmtime(readings["timestamp"])
@@ -280,7 +327,7 @@ def run_server():
                     "request": "stopservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, secret_key)
 
                 latest = f"SHUTDOWN: {receive_string(connection)}"
                 history.append(latest)
@@ -289,7 +336,7 @@ def run_server():
                     "request": "startservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, secret_key)
 
                 latest = f"START SERVICE: {receive_string(connection)}"
                 history.append(latest)
