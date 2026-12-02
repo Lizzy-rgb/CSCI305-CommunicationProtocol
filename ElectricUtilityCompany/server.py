@@ -126,15 +126,39 @@ def send_string(connection: socket, message: str):
     data = message.encode('utf-8')
     connection.sendall(struct.pack('!I', len(data)) + data)
 
-def send_encrypted_string(connection: socket, message: str, key: bytes):
+# ============================================================================
+# This function transmits a string to the client, encrypted with AESGCM and DH
+# ephemeral keys. Message is length-prefixed (4-byte big-endian).
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     message: The string to be sent
+#     keygen: The common Diffie-Hellman Parameters object to be used for
+#             ephemeral key generation
+# ============================================================================
+def send_encrypted_string(connection: socket, message: str, keygen: dh.DHParameters, reciever_public_key: bytes):
     data = message.encode('utf-8')
-    
+
+    # Send Nonce
     nonce = os.urandom(12) 
     connection.sendall(nonce)
 
-    cipher = AESGCM(key)
+    # Generate Ephemeral Keypair
+    ephemeral_private_key = keygen.generate_private_key()
+    ephemeral_public_key = ephemeral_private_key.public_key()
+
+    # Send Ephemeral Public Key
+    der = ephemeral_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
+
+    # Generate Shared Secret using  Diffie-Hellman
+    shared_secret_key = generate_diffie_hellman_secret_key(ephemeral_private_key, reciever_public_key)
+
+    # Encrypt using AESGCM
+    cipher = AESGCM(shared_secret_key)
     encypted_data = cipher.encrypt(nonce, data, None)
 
+    # Send the encrypted payload
     connection.sendall(struct.pack('!I', len(encypted_data)) + encypted_data)
 
 # ============================================================================
@@ -168,8 +192,18 @@ def receive_exact(connection: socket, n: int) -> bytes:
 def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
-def send_encrypted_JSON(connection: socket, dictionary: dict, key: bytes):
-    send_encrypted_string(connection, json.dumps(dictionary), key)
+# ============================================================================
+# This function transmits a dictionary representing a JSON object as a string 
+# to the client, encrypted using AESGCM and DH Ephmeral Keys.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     dictionary: the Python dictionary to be converted and sent.
+#     keygen: The common Diffie-Hellman Parameters object to be used for
+#             ephemeral key generation
+# ============================================================================
+def send_encrypted_JSON(connection: socket, dictionary: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
+    send_encrypted_string(connection, json.dumps(dictionary), keygen, reciver_public_key)
 
 # ============================================================================
 # This function sends a command signed with the server's RSA private key.
@@ -181,14 +215,14 @@ def send_encrypted_JSON(connection: socket, dictionary: dict, key: bytes):
 #     private_key: The server's RSA private key
 #     command: The command dictionary to be signed and sent
 # ============================================================================
-def send_command(connection: socket, private_key, command: dict, secret_key: bytes):
+def send_command(connection: socket, private_key, command: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
     payload = json.dumps(command)
     signature = rsa_sign(private_key, payload.encode('utf-8'))
     send_encrypted_JSON(connection, {
         "type": "command",
         "payload": payload,
         "sig": base64.b64encode(signature).decode('utf-8')
-    }, secret_key)
+    }, keygen, reciver_public_key)
 
 # ============================================================================
 # This function receives a length-prefixed string transmitted over a socket
@@ -203,6 +237,26 @@ def receive_string(connection: socket) -> str:
     length = struct.unpack('!I', receive_exact(connection, 4))[0]
     return receive_exact(connection, length).decode('utf-8')
 
+
+def recieve_encrypted_string(connection: socket, keygen: dh.DHParameters, reciever_private_key: dh.DHPrivateKey) -> str:
+    # Recieve Nonce
+    nonce = connection.recv(12)
+
+    # Recieve Transmiter's ephemeral public key
+    ephemeral_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
+
+    # Generate Shared Secret using Diffie-Hellman
+    shared_secret_key = generate_diffie_hellman_secret_key(reciever_private_key, ephemeral_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+
+    # Recieve encrypted payload
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    encrypted_data = receive_exact(connection, length)
+
+    # Decrypt Payload
+    cipher = AESGCM(shared_secret_key)
+    decrypted_data = cipher.decrypt(nonce, encrypted_data, None)
+    return decrypted_data.decode('utf-8')
+
 # ============================================================================
 # This function receives a string representing a JSON Object transmitted over 
 # a socket conection
@@ -214,6 +268,10 @@ def receive_string(connection: socket) -> str:
 # ============================================================================
 def receive_JSON(connection: socket) -> dict:
     return json.loads(receive_string(connection))
+
+
+def receive_encrypted_JSON(connection: socket, keygen: dh.DHParameters, reciever_private_key: bytes) -> dict:
+    return json.loads(recieve_encrypted_string(connection, keygen, reciever_private_key))
 
 # ================================================================
 # This is the main entry point of the server's operations
@@ -260,21 +318,21 @@ def run_server():
         send_JSON(connection, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
         meter_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
 
-        # Generate Diffie-Hellman Keypair
+        # Generate Diffie-Hellman Parameters
         dh_key_gen = dh.generate_parameters(2, 512)
-        dh_private_key = dh_key_gen.generate_private_key()
-        dh_public_key = dh_private_key.public_key()
 
         # Send KeyGen
         der = dh_key_gen.parameter_bytes(Encoding.DER, ParameterFormat.PKCS3)
         send_JSON(connection, {"type": "dh_keygen", "param": base64.b64encode(der).decode('utf-8')})
 
+        # Generate Diffie-Hellman Keypair
+        permanent_server_dh_private_key = dh_key_gen.generate_private_key()
+        permanent_server_dh_public_key = permanent_server_dh_private_key.public_key()
+
         # Swap DH public keys (DER, base64): server sends first, then receives the meter's
-        der = dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        der = permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
         send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
-        meter_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
-        # Generate Diffie-Hellman Secret Key
-        secret_key = generate_diffie_hellman_secret_key(dh_private_key, meter_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+        permanent_client_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
 
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
@@ -299,9 +357,9 @@ def run_server():
                     "request": "report"
                 }
 
-                send_command(connection, rsa_private_key, transmission, secret_key)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                readings = receive_JSON(connection)
+                readings = receive_encrypted_JSON(connection, dh_key_gen, permanent_server_dh_private_key)
                 r_time = time.gmtime(readings["timestamp"])
                 latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
                 history.append(latest)
@@ -310,18 +368,18 @@ def run_server():
                     "request": "stopservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission, secret_key)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"SHUTDOWN: {receive_string(connection)}"
+                latest = f"SHUTDOWN: {recieve_encrypted_string(connection, dh_key_gen, permanent_server_dh_private_key)}"
                 history.append(latest)
             elif choice == "3":
                 transmission = {
                     "request": "startservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission, secret_key)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"START SERVICE: {receive_string(connection)}"
+                latest = f"START SERVICE: {recieve_encrypted_string(connection, dh_key_gen, permanent_server_dh_private_key)}"
                 history.append(latest)
             elif choice == "4":
                 print("\033[3J\033[2J\033[H", end="")
