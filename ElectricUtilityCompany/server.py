@@ -130,23 +130,10 @@ def send_encrypted_string(connection: socket, message: str, key: bytes):
     data = message.encode('utf-8')
     
     nonce = os.urandom(12) 
-    print('Transmitted Nonce')
-    print(nonce) #debug
     connection.sendall(nonce)
-    # nonce_transmission = str(nonce).encode('utf-8')
-    # connection.sendall(struct.pack('!I', len(nonce_transmission)) + nonce_transmission)
-
-    print('Secret Key')
-    print(key)
 
     cipher = AESGCM(key)
     encypted_data = cipher.encrypt(nonce, data, None)
-    print('Transmitted Data')
-    print(encypted_data) #debug
-
-    test = cipher.decrypt(nonce, encypted_data, None)
-    print('Test Decrypt')
-    print(test)
 
     connection.sendall(struct.pack('!I', len(encypted_data)) + encypted_data)
 
@@ -286,10 +273,6 @@ def run_server():
         der = dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
         send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
         meter_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
-        print('sent server public key')
-        print(dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
-        print('Recived Meter Public Key')
-        print(meter_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
         # Generate Diffie-Hellman Secret Key
         secret_key = generate_diffie_hellman_secret_key(dh_private_key, meter_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 

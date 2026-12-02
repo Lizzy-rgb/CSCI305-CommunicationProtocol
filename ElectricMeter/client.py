@@ -119,17 +119,8 @@ def receive_string(connection: socket) -> str:
 
 def recieve_encrypted_string(connection: socket, key: bytes) -> str:
     nonce = connection.recv(12)
-    print('Recevied Nonce')
-    print(nonce) #debug
     length = struct.unpack('!I', receive_exact(connection, 4))[0]
-    print('Recieved Message Length')
-    print(length)
     encrypted_data = receive_exact(connection, length)
-    print('Recieved Data')
-    print(encrypted_data) #debug
-
-    print('Secret Key')
-    print(key)
 
     cipher = AESGCM(key)
     decrypted_data = cipher.decrypt(nonce, encrypted_data, None)
@@ -177,10 +168,6 @@ def run_client():
     server_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(client_socket)["key"]))
     der = dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     send_JSON(client_socket, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
-    print('Recived Meter Public Key')
-    print(server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
-    print('sent meter public key')
-    print(dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
     
     # Generate Diffie-Hellman Secret Key
     secret_key = generate_diffie_hellman_secret_key(dh_private_key, server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
