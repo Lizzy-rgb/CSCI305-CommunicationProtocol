@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key, load_der_parameters
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -230,7 +230,7 @@ def receive_string(connection: socket) -> str:
 
 def recieve_encrypted_string(connection: socket, keygen: dh.DHParameters, reciever_private_key: dh.DHPrivateKey) -> str:
     # Recieve Nonce
-    nonce = connection.recv(12)
+    nonce = receive_exact(connection, 12)
 
     # Recieve Transmiter's ephemeral public key
     ephemeral_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
@@ -318,6 +318,9 @@ def run_client():
         except ConnectionError:
             print("Server closed the connection.")
             break
+        except InvalidTag:
+            print("Rejected command: decryption failed")
+            continue
 
         # Drop any command whose signature doesn't verify against the server's key
         payload = message["payload"].encode('utf-8')

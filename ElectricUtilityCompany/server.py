@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, ParameterFormat, load_der_public_key
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -240,7 +240,7 @@ def receive_string(connection: socket) -> str:
 
 def recieve_encrypted_string(connection: socket, keygen: dh.DHParameters, reciever_private_key: dh.DHPrivateKey) -> str:
     # Recieve Nonce
-    nonce = connection.recv(12)
+    nonce = receive_exact(connection, 12)
 
     # Recieve Transmiter's ephemeral public key
     ephemeral_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
@@ -283,10 +283,14 @@ def receive_encrypted_JSON(connection: socket, keygen: dh.DHParameters, reciever
 #     reciever_private_key: The server's DH private key
 #     sender_public_key: The meter's RSA public key
 # Returns:
-#     The reply payload as a dictionary, or None if the signature is invalid
+#     The reply payload as a dictionary, or None if decryption or signature
+#     verification fails
 # ============================================================================
 def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_key, sender_public_key) -> dict:
-    message = receive_encrypted_JSON(connection, keygen, reciever_private_key)
+    try:
+        message = receive_encrypted_JSON(connection, keygen, reciever_private_key)
+    except InvalidTag:
+        return None
     payload = message["payload"].encode('utf-8')
     if not rsa_verify(sender_public_key, payload, base64.b64decode(message["sig"])):
         return None
@@ -394,7 +398,7 @@ def run_server():
 
                 readings = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
                 if readings is None:
-                    latest = "GET READING: rejected reply (invalid signature)"
+                    latest = "GET READING: rejected reply"
                 else:
                     r_time = time.gmtime(readings["timestamp"])
                     latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
@@ -407,7 +411,7 @@ def run_server():
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
                 reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
-                latest = f"SHUTDOWN: {reply['status'] if reply else 'rejected reply (invalid signature)'}"
+                latest = f"SHUTDOWN: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "3":
                 transmission = {
@@ -417,7 +421,7 @@ def run_server():
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
                 reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
-                latest = f"START SERVICE: {reply['status'] if reply else 'rejected reply (invalid signature)'}"
+                latest = f"START SERVICE: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "4":
                 print("\033[3J\033[2J\033[H", end="")
