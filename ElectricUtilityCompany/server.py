@@ -346,8 +346,8 @@ def run_server():
         send_JSON(connection, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
         meter_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
 
-        # Generate Diffie-Hellman Parameters
-        dh_key_gen = dh.generate_parameters(2, 512)
+        # Diffie-Hellman Parameters from the predefined RFC 3526 group
+        dh_key_gen = dh.DHParameterNumbers(known_p, known_g).parameters()
 
         # Send KeyGen, signed with the server's RSA key
         der = dh_key_gen.parameter_bytes(Encoding.DER, ParameterFormat.PKCS3)
