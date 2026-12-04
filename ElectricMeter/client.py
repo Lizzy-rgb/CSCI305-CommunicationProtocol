@@ -202,7 +202,8 @@ def send_encrypted_JSON(connection: socket, dictionary: dict, keygen: dh.DHParam
 
 # ============================================================================
 # This function sends a reply signed with the meter's RSA private key, then
-# encrypted. The signature covers the exact serialized payload string.
+# encrypted. The signature covers the exact serialized payload string. A
+# timestamp and random nonce are added to the payload for replay protection.
 #
 # Inputs:
 #     connection: The object representing the connection to the server
@@ -212,7 +213,11 @@ def send_encrypted_JSON(connection: socket, dictionary: dict, keygen: dh.DHParam
 #     reciver_public_key: The server's DH public key (DER)
 # ============================================================================
 def send_reply(connection: socket, private_key, reply: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
-    payload = json.dumps(reply)
+    payload = json.dumps({
+        **reply,
+        "timestamp": time.time(),
+        "nonce": base64.b64encode(os.urandom(16)).decode('utf-8')
+    })
     signature = rsa_sign(private_key, payload.encode('utf-8'))
     send_encrypted_JSON(connection, {
         "type": "reply",
@@ -355,7 +360,7 @@ def run_client():
         print(f"Received request: {request}")
 
         if request == "report":
-            send_reply(client_socket, rsa_private_key, {"reading": random.randint(0, 10000), "timestamp": int(time.time())}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+            send_reply(client_socket, rsa_private_key, {"reading": random.randint(0, 10000)}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
         elif request == "stopservice":
             service_on = False
             send_reply(client_socket, rsa_private_key, {"status": "Service stopped"}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))

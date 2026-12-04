@@ -114,6 +114,31 @@ def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
     except InvalidSignature:
         return False
 
+FRESHNESS_WINDOW = 30  # seconds
+
+# ============================================================================
+# This function rejects messages whose timestamp is outside the freshness
+# window or whose nonce was already seen. Accepted nonces are recorded and
+# expired ones are pruned.
+#
+# Inputs:
+#     message: The verified payload dictionary, with timestamp and nonce
+#     seen_nonces: Accepted nonces mapped to their timestamps
+# Returns:
+#     True if the message is fresh, False otherwise
+# ============================================================================
+def check_fresh(message: dict, seen_nonces: dict) -> bool:
+    now = time.time()
+    for nonce, timestamp in list(seen_nonces.items()):
+        if now - timestamp > FRESHNESS_WINDOW:
+            del seen_nonces[nonce]
+
+    if abs(now - message["timestamp"]) > FRESHNESS_WINDOW or message["nonce"] in seen_nonces:
+        return False
+
+    seen_nonces[message["nonce"]] = message["timestamp"]
+    return True
+
 # ============================================================================
 # This function transmits a string to the client. This function is NOT 
 # inherently secure. Message is length-prefixed (4-byte big-endian).
@@ -279,19 +304,20 @@ def receive_encrypted_JSON(connection: socket, keygen: dh.DHParameters, reciever
     return json.loads(recieve_encrypted_string(connection, keygen, reciever_private_key))
 
 # ============================================================================
-# This function receives an encrypted reply from the meter and verifies its
-# RSA signature over the payload string.
+# This function receives an encrypted reply from the meter, verifies its RSA
+# signature over the payload string, and checks the payload for freshness.
 #
 # Inputs:
 #     connection: The object representing the connection to the client
 #     keygen: The common Diffie-Hellman Parameters object
 #     reciever_private_key: The server's DH private key
 #     sender_public_key: The meter's RSA public key
+#     seen_nonces: Nonces of replies already accepted
 # Returns:
-#     The reply payload as a dictionary, or None if decryption or signature
-#     verification fails
+#     The reply payload as a dictionary, or None if decryption, signature
+#     verification, or the freshness check fails
 # ============================================================================
-def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_key, sender_public_key) -> dict:
+def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_key, sender_public_key, seen_nonces: dict) -> dict:
     try:
         message = receive_encrypted_JSON(connection, keygen, reciever_private_key)
     except InvalidTag:
@@ -299,7 +325,10 @@ def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_
     payload = message["payload"].encode('utf-8')
     if not rsa_verify(sender_public_key, payload, base64.b64decode(message["sig"])):
         return None
-    return json.loads(payload)
+    reply = json.loads(payload)
+    if not check_fresh(reply, seen_nonces):
+        return None
+    return reply
 
 # ================================================================
 # This is the main entry point of the server's operations
@@ -378,6 +407,7 @@ def run_server():
 
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
+        seen_reply_nonces = {}
         latest = history[-1]
 
         while True:
@@ -401,7 +431,7 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                readings = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                readings = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
                 if readings is None:
                     latest = "GET READING: rejected reply"
                 else:
@@ -415,7 +445,7 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
                 latest = f"SHUTDOWN: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "3":
@@ -425,7 +455,7 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
                 latest = f"START SERVICE: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "4":
