@@ -113,6 +113,22 @@ def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
     except InvalidSignature:
         return False
 
+FRESHNESS_WINDOW = 30  # seconds
+
+# Rejects messages whose timestamp is outside the window or whose nonce was
+# already seen. Accepted nonces are recorded; expired ones are pruned.
+def check_fresh(message: dict, seen_nonces: dict) -> bool:
+    now = time.time()
+    for nonce, timestamp in list(seen_nonces.items()):
+        if now - timestamp > FRESHNESS_WINDOW:
+            del seen_nonces[nonce]
+
+    if abs(now - message["timestamp"]) > FRESHNESS_WINDOW or message["nonce"] in seen_nonces:
+        return False
+
+    seen_nonces[message["nonce"]] = message["timestamp"]
+    return True
+
 # ============================================================================
 # This function transmits a string to the client. This function is NOT 
 # inherently secure. Message is length-prefixed (4-byte big-endian).
@@ -311,6 +327,7 @@ def run_client():
     # secret_key = generate_diffie_hellman_secret_key(dh_private_key, server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
     service_on = True
+    seen_nonces = {}
 
     while True:
         try:
@@ -328,7 +345,12 @@ def run_client():
             print("Rejected command: invalid signature")
             continue
 
-        request = json.loads(payload)["request"]
+        command = json.loads(payload)
+        if not check_fresh(command, seen_nonces):
+            print("Rejected command: stale or replayed")
+            continue
+
+        request = command["request"]
 
         print(f"Received request: {request}")
 
