@@ -185,6 +185,26 @@ def send_encrypted_JSON(connection: socket, dictionary: dict, keygen: dh.DHParam
     send_encrypted_string(connection, json.dumps(dictionary), keygen, reciver_public_key)
 
 # ============================================================================
+# This function sends a reply signed with the meter's RSA private key, then
+# encrypted. The signature covers the exact serialized payload string.
+#
+# Inputs:
+#     connection: The object representing the connection to the server
+#     private_key: The meter's RSA private key
+#     reply: The reply dictionary to be signed and sent
+#     keygen: The common Diffie-Hellman Parameters object
+#     reciver_public_key: The server's DH public key (DER)
+# ============================================================================
+def send_reply(connection: socket, private_key, reply: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
+    payload = json.dumps(reply)
+    signature = rsa_sign(private_key, payload.encode('utf-8'))
+    send_encrypted_JSON(connection, {
+        "type": "reply",
+        "payload": payload,
+        "sig": base64.b64encode(signature).decode('utf-8')
+    }, keygen, reciver_public_key)
+
+# ============================================================================
 # This function reads exactly n bytes from a socket.
 #
 # Inputs:
@@ -310,15 +330,15 @@ def run_client():
         print(f"Received request: {request}")
 
         if request == "report":
-            send_encrypted_JSON(client_socket, {"reading": random.randint(0, 10000), "timestamp": int(time.time())}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+            send_reply(client_socket, rsa_private_key, {"reading": random.randint(0, 10000), "timestamp": int(time.time())}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
         elif request == "stopservice":
             service_on = False
-            send_encrypted_string(client_socket, "Service stopped", dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+            send_reply(client_socket, rsa_private_key, {"status": "Service stopped"}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
         elif request == "startservice":
             service_on = True
-            send_encrypted_string(client_socket, "Service started", dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+            send_reply(client_socket, rsa_private_key, {"status": "Service started"}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
         else:
-            send_encrypted_string(client_socket, "Unknown request", dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+            send_reply(client_socket, rsa_private_key, {"status": "Unknown request"}, dh_key_gen, permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
     client_socket.close()
 

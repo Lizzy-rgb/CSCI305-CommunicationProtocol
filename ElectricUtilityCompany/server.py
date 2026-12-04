@@ -273,6 +273,25 @@ def receive_JSON(connection: socket) -> dict:
 def receive_encrypted_JSON(connection: socket, keygen: dh.DHParameters, reciever_private_key: bytes) -> dict:
     return json.loads(recieve_encrypted_string(connection, keygen, reciever_private_key))
 
+# ============================================================================
+# This function receives an encrypted reply from the meter and verifies its
+# RSA signature over the payload string.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     keygen: The common Diffie-Hellman Parameters object
+#     reciever_private_key: The server's DH private key
+#     sender_public_key: The meter's RSA public key
+# Returns:
+#     The reply payload as a dictionary, or None if the signature is invalid
+# ============================================================================
+def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_key, sender_public_key) -> dict:
+    message = receive_encrypted_JSON(connection, keygen, reciever_private_key)
+    payload = message["payload"].encode('utf-8')
+    if not rsa_verify(sender_public_key, payload, base64.b64decode(message["sig"])):
+        return None
+    return json.loads(payload)
+
 # ================================================================
 # This is the main entry point of the server's operations
 #
@@ -373,9 +392,12 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                readings = receive_encrypted_JSON(connection, dh_key_gen, permanent_server_dh_private_key)
-                r_time = time.gmtime(readings["timestamp"])
-                latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
+                readings = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                if readings is None:
+                    latest = "GET READING: rejected reply (invalid signature)"
+                else:
+                    r_time = time.gmtime(readings["timestamp"])
+                    latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
                 history.append(latest)
             elif choice == "2":
                 transmission = {
@@ -384,7 +406,8 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"SHUTDOWN: {recieve_encrypted_string(connection, dh_key_gen, permanent_server_dh_private_key)}"
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                latest = f"SHUTDOWN: {reply['status'] if reply else 'rejected reply (invalid signature)'}"
                 history.append(latest)
             elif choice == "3":
                 transmission = {
@@ -393,7 +416,8 @@ def run_server():
 
                 send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"START SERVICE: {recieve_encrypted_string(connection, dh_key_gen, permanent_server_dh_private_key)}"
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key)
+                latest = f"START SERVICE: {reply['status'] if reply else 'rejected reply (invalid signature)'}"
                 history.append(latest)
             elif choice == "4":
                 print("\033[3J\033[2J\033[H", end="")
