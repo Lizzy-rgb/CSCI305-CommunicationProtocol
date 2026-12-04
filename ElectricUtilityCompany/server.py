@@ -160,7 +160,8 @@ def send_JSON(connection: socket, dictionary: dict):
 # ============================================================================
 # This function sends a command signed with the server's RSA private key.
 # The signature covers the exact serialized payload string, so the receiver
-# verifies the same bytes that were signed.
+# verifies the same bytes that were signed. A timestamp and random nonce are
+# added to the payload for replay protection.
 #
 # Inputs:
 #     connection: The object representing the connection to the client
@@ -168,7 +169,11 @@ def send_JSON(connection: socket, dictionary: dict):
 #     command: The command dictionary to be signed and sent
 # ============================================================================
 def send_command(connection: socket, private_key, command: dict):
-    payload = json.dumps(command)
+    payload = json.dumps({
+        **command,
+        "timestamp": time.time(),
+        "nonce": base64.b64encode(os.urandom(16)).decode('utf-8')
+    })
     signature = rsa_sign(private_key, payload.encode('utf-8'))
     send_JSON(connection, {
         "type": "command",
