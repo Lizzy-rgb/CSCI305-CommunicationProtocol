@@ -321,18 +321,32 @@ def run_server():
         # Generate Diffie-Hellman Parameters
         dh_key_gen = dh.generate_parameters(2, 512)
 
-        # Send KeyGen
+        # Send KeyGen, signed with the server's RSA key
         der = dh_key_gen.parameter_bytes(Encoding.DER, ParameterFormat.PKCS3)
-        send_JSON(connection, {"type": "dh_keygen", "param": base64.b64encode(der).decode('utf-8')})
+        send_JSON(connection, {
+            "type": "dh_keygen",
+            "param": base64.b64encode(der).decode('utf-8'),
+            "sig": base64.b64encode(rsa_sign(rsa_private_key, der)).decode('utf-8')
+        })
 
         # Generate Diffie-Hellman Keypair
         permanent_server_dh_private_key = dh_key_gen.generate_private_key()
         permanent_server_dh_public_key = permanent_server_dh_private_key.public_key()
 
         # Swap DH public keys (DER, base64): server sends first, then receives the meter's
+        # Each DH public key is signed with its sender's RSA key
         der = permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-        send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
-        permanent_client_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
+        send_JSON(connection, {
+            "type": "dh_key",
+            "key": base64.b64encode(der).decode('utf-8'),
+            "sig": base64.b64encode(rsa_sign(rsa_private_key, der)).decode('utf-8')
+        })
+        message = receive_JSON(connection)
+        der = base64.b64decode(message["key"])
+        if not rsa_verify(meter_rsa_public_key, der, base64.b64decode(message["sig"])):
+            print("Rejected meter DH key: invalid signature")
+            return
+        permanent_client_dh_public_key = load_der_public_key(der)
 
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]

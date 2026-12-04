@@ -258,17 +258,34 @@ def run_client():
     der = rsa_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
     send_JSON(client_socket, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
 
-    # Recieve KeyGen
-    dh_key_gen = load_der_parameters(base64.b64decode(receive_JSON(client_socket)["param"]))
+    # Recieve KeyGen, rejecting it unless signed by the server
+    message = receive_JSON(client_socket)
+    der = base64.b64decode(message["param"])
+    if not rsa_verify(server_rsa_public_key, der, base64.b64decode(message["sig"])):
+        print("Rejected DH parameters: invalid signature")
+        client_socket.close()
+        return
+    dh_key_gen = load_der_parameters(der)
 
     # Generate Diffie-Hellman Keypair
     permanent_client_dh_private_key = dh_key_gen.generate_private_key()
     permanent_client_dh_public_key = permanent_client_dh_private_key.public_key()
 
     # Swap DH public keys (DER, base64): server sends first, then receives the meter's
-    permanent_server_dh_public_key = load_der_public_key(base64.b64decode(receive_JSON(client_socket)["key"]))
+    # Each DH public key is signed with its sender's RSA key
+    message = receive_JSON(client_socket)
+    der = base64.b64decode(message["key"])
+    if not rsa_verify(server_rsa_public_key, der, base64.b64decode(message["sig"])):
+        print("Rejected server DH key: invalid signature")
+        client_socket.close()
+        return
+    permanent_server_dh_public_key = load_der_public_key(der)
     der = permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
-    send_JSON(client_socket, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
+    send_JSON(client_socket, {
+        "type": "dh_key",
+        "key": base64.b64encode(der).decode('utf-8'),
+        "sig": base64.b64encode(rsa_sign(rsa_private_key, der)).decode('utf-8')
+    })
     
     # Generate Diffie-Hellman Secret Key
     # secret_key = generate_diffie_hellman_secret_key(dh_private_key, server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
