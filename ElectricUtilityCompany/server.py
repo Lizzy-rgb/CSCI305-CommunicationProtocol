@@ -20,8 +20,8 @@ import select
 from cryptography.hazmat.primitives.asymmetric import rsa, padding, dh
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_der_public_key
-from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, ParameterFormat, load_der_public_key
+from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
@@ -114,6 +114,31 @@ def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
     except InvalidSignature:
         return False
 
+FRESHNESS_WINDOW = 30  # seconds
+
+# ============================================================================
+# This function rejects messages whose timestamp is outside the freshness
+# window or whose nonce was already seen. Accepted nonces are recorded and
+# expired ones are pruned.
+#
+# Inputs:
+#     message: The verified payload dictionary, with timestamp and nonce
+#     seen_nonces: Accepted nonces mapped to their timestamps
+# Returns:
+#     True if the message is fresh, False otherwise
+# ============================================================================
+def check_fresh(message: dict, seen_nonces: dict) -> bool:
+    now = time.time()
+    for nonce, timestamp in list(seen_nonces.items()):
+        if now - timestamp > FRESHNESS_WINDOW:
+            del seen_nonces[nonce]
+
+    if abs(now - message["timestamp"]) > FRESHNESS_WINDOW or message["nonce"] in seen_nonces:
+        return False
+
+    seen_nonces[message["nonce"]] = message["timestamp"]
+    return True
+
 # ============================================================================
 # This function transmits a string to the client. This function is NOT 
 # inherently secure. Message is length-prefixed (4-byte big-endian).
@@ -125,6 +150,41 @@ def rsa_verify(public_key, data: bytes, signature: bytes) -> bool:
 def send_string(connection: socket, message: str):
     data = message.encode('utf-8')
     connection.sendall(struct.pack('!I', len(data)) + data)
+
+# ============================================================================
+# This function transmits a string to the client, encrypted with AESGCM and DH
+# ephemeral keys. Message is length-prefixed (4-byte big-endian).
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     message: The string to be sent
+#     keygen: The common Diffie-Hellman Parameters object to be used for
+#             ephemeral key generation
+# ============================================================================
+def send_encrypted_string(connection: socket, message: str, keygen: dh.DHParameters, reciever_public_key: bytes):
+    data = message.encode('utf-8')
+
+    # Send Nonce
+    nonce = os.urandom(12) 
+    connection.sendall(nonce)
+
+    # Generate Ephemeral Keypair
+    ephemeral_private_key = keygen.generate_private_key()
+    ephemeral_public_key = ephemeral_private_key.public_key()
+
+    # Send Ephemeral Public Key
+    der = ephemeral_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+    send_JSON(connection, {"type": "dh_key", "key": base64.b64encode(der).decode('utf-8')})
+
+    # Generate Shared Secret using  Diffie-Hellman
+    shared_secret_key = generate_diffie_hellman_secret_key(ephemeral_private_key, reciever_public_key)
+
+    # Encrypt using AESGCM
+    cipher = AESGCM(shared_secret_key)
+    encypted_data = cipher.encrypt(nonce, data, None)
+
+    # Send the encrypted payload
+    connection.sendall(struct.pack('!I', len(encypted_data)) + encypted_data)
 
 # ============================================================================
 # This function reads exactly n bytes from a socket.
@@ -158,23 +218,41 @@ def send_JSON(connection: socket, dictionary: dict):
     send_string(connection, json.dumps(dictionary))
 
 # ============================================================================
+# This function transmits a dictionary representing a JSON object as a string 
+# to the client, encrypted using AESGCM and DH Ephmeral Keys.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     dictionary: the Python dictionary to be converted and sent.
+#     keygen: The common Diffie-Hellman Parameters object to be used for
+#             ephemeral key generation
+# ============================================================================
+def send_encrypted_JSON(connection: socket, dictionary: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
+    send_encrypted_string(connection, json.dumps(dictionary), keygen, reciver_public_key)
+
+# ============================================================================
 # This function sends a command signed with the server's RSA private key.
 # The signature covers the exact serialized payload string, so the receiver
-# verifies the same bytes that were signed.
+# verifies the same bytes that were signed. A timestamp and random nonce are
+# added to the payload for replay protection.
 #
 # Inputs:
 #     connection: The object representing the connection to the client
 #     private_key: The server's RSA private key
 #     command: The command dictionary to be signed and sent
 # ============================================================================
-def send_command(connection: socket, private_key, command: dict):
-    payload = json.dumps(command)
+def send_command(connection: socket, private_key, command: dict, keygen: dh.DHParameters, reciver_public_key: bytes):
+    payload = json.dumps({
+        **command,
+        "timestamp": time.time(),
+        "nonce": base64.b64encode(os.urandom(16)).decode('utf-8')
+    })
     signature = rsa_sign(private_key, payload.encode('utf-8'))
-    send_JSON(connection, {
+    send_encrypted_JSON(connection, {
         "type": "command",
         "payload": payload,
         "sig": base64.b64encode(signature).decode('utf-8')
-    })
+    }, keygen, reciver_public_key)
 
 # ============================================================================
 # This function receives a length-prefixed string transmitted over a socket
@@ -189,6 +267,26 @@ def receive_string(connection: socket) -> str:
     length = struct.unpack('!I', receive_exact(connection, 4))[0]
     return receive_exact(connection, length).decode('utf-8')
 
+
+def recieve_encrypted_string(connection: socket, keygen: dh.DHParameters, reciever_private_key: dh.DHPrivateKey) -> str:
+    # Recieve Nonce
+    nonce = receive_exact(connection, 12)
+
+    # Recieve Transmiter's ephemeral public key
+    ephemeral_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
+
+    # Generate Shared Secret using Diffie-Hellman
+    shared_secret_key = generate_diffie_hellman_secret_key(reciever_private_key, ephemeral_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
+
+    # Recieve encrypted payload
+    length = struct.unpack('!I', receive_exact(connection, 4))[0]
+    encrypted_data = receive_exact(connection, length)
+
+    # Decrypt Payload
+    cipher = AESGCM(shared_secret_key)
+    decrypted_data = cipher.decrypt(nonce, encrypted_data, None)
+    return decrypted_data.decode('utf-8')
+
 # ============================================================================
 # This function receives a string representing a JSON Object transmitted over 
 # a socket conection
@@ -200,6 +298,37 @@ def receive_string(connection: socket) -> str:
 # ============================================================================
 def receive_JSON(connection: socket) -> dict:
     return json.loads(receive_string(connection))
+
+
+def receive_encrypted_JSON(connection: socket, keygen: dh.DHParameters, reciever_private_key: bytes) -> dict:
+    return json.loads(recieve_encrypted_string(connection, keygen, reciever_private_key))
+
+# ============================================================================
+# This function receives an encrypted reply from the meter, verifies its RSA
+# signature over the payload string, and checks the payload for freshness.
+#
+# Inputs:
+#     connection: The object representing the connection to the client
+#     keygen: The common Diffie-Hellman Parameters object
+#     reciever_private_key: The server's DH private key
+#     sender_public_key: The meter's RSA public key
+#     seen_nonces: Nonces of replies already accepted
+# Returns:
+#     The reply payload as a dictionary, or None if decryption, signature
+#     verification, or the freshness check fails
+# ============================================================================
+def receive_reply(connection: socket, keygen: dh.DHParameters, reciever_private_key, sender_public_key, seen_nonces: dict) -> dict:
+    try:
+        message = receive_encrypted_JSON(connection, keygen, reciever_private_key)
+    except InvalidTag:
+        return None
+    payload = message["payload"].encode('utf-8')
+    if not rsa_verify(sender_public_key, payload, base64.b64decode(message["sig"])):
+        return None
+    reply = json.loads(payload)
+    if not check_fresh(reply, seen_nonces):
+        return None
+    return reply
 
 # ================================================================
 # This is the main entry point of the server's operations
@@ -246,8 +375,39 @@ def run_server():
         send_JSON(connection, {"type": "rsa_key", "key": base64.b64encode(der).decode('utf-8')})
         meter_rsa_public_key = load_der_public_key(base64.b64decode(receive_JSON(connection)["key"]))
 
+        # Diffie-Hellman Parameters from the predefined RFC 3526 group
+        dh_key_gen = dh.DHParameterNumbers(known_p, known_g).parameters()
+
+        # Send KeyGen, signed with the server's RSA key
+        der = dh_key_gen.parameter_bytes(Encoding.DER, ParameterFormat.PKCS3)
+        send_JSON(connection, {
+            "type": "dh_keygen",
+            "param": base64.b64encode(der).decode('utf-8'),
+            "sig": base64.b64encode(rsa_sign(rsa_private_key, der)).decode('utf-8')
+        })
+
+        # Generate Diffie-Hellman Keypair
+        permanent_server_dh_private_key = dh_key_gen.generate_private_key()
+        permanent_server_dh_public_key = permanent_server_dh_private_key.public_key()
+
+        # Swap DH public keys (DER, base64): server sends first, then receives the meter's
+        # Each DH public key is signed with its sender's RSA key
+        der = permanent_server_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        send_JSON(connection, {
+            "type": "dh_key",
+            "key": base64.b64encode(der).decode('utf-8'),
+            "sig": base64.b64encode(rsa_sign(rsa_private_key, der)).decode('utf-8')
+        })
+        message = receive_JSON(connection)
+        der = base64.b64decode(message["key"])
+        if not rsa_verify(meter_rsa_public_key, der, base64.b64decode(message["sig"])):
+            print("Rejected meter DH key: invalid signature")
+            return
+        permanent_client_dh_public_key = load_der_public_key(der)
+
         # Each command and its result, oldest first
         history = [f"Connection accepted from {addr}"]
+        seen_reply_nonces = {}
         latest = history[-1]
 
         while True:
@@ -269,29 +429,34 @@ def run_server():
                     "request": "report"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                readings = receive_JSON(connection)
-                r_time = time.gmtime(readings["timestamp"])
-                latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
+                readings = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
+                if readings is None:
+                    latest = "GET READING: rejected reply"
+                else:
+                    r_time = time.gmtime(readings["timestamp"])
+                    latest = f'GET READING: {readings["reading"]} Watts as of {r_time[3]}:{r_time[4]}:{r_time[5]} {r_time[1]}-{r_time[2]}-{r_time[0]} UTC'
                 history.append(latest)
             elif choice == "2":
                 transmission = {
                     "request": "stopservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"SHUTDOWN: {receive_string(connection)}"
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
+                latest = f"SHUTDOWN: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "3":
                 transmission = {
                     "request": "startservice"
                 }
 
-                send_command(connection, rsa_private_key, transmission)
+                send_command(connection, rsa_private_key, transmission, dh_key_gen, permanent_client_dh_public_key.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo))
 
-                latest = f"START SERVICE: {receive_string(connection)}"
+                reply = receive_reply(connection, dh_key_gen, permanent_server_dh_private_key, meter_rsa_public_key, seen_reply_nonces)
+                latest = f"START SERVICE: {reply['status'] if reply else 'rejected reply'}"
                 history.append(latest)
             elif choice == "4":
                 print("\033[3J\033[2J\033[H", end="")
